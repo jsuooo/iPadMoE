@@ -19,7 +19,7 @@ private final class StreamBuffer {
 private let onPiece: moe_piece_callback = { bytes, count, opaque in
     guard let bytes, let opaque else { return false }
     let buffer = Unmanaged<StreamBuffer>.fromOpaque(opaque).takeUnretainedValue()
-    buffer.data.append(UnsafeBufferPointer(start: UnsafePointer<UInt8>(OpaquePointer(bytes)), count: count))
+    buffer.data.append(Data(bytes: bytes, count: count))
     if let text = String(data: buffer.data, encoding: .utf8) { buffer.update(text) }
     return true
 }

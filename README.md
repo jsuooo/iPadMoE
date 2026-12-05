@@ -20,7 +20,7 @@
 2. 완료 후 `iPadMoE-unsigned` artifact를 받습니다. 압축 안에 `iPadMoE-unsigned.ipa`가 있습니다.
 3. 이는 **미서명 IPA**입니다. 그대로 iPad에 설치할 수 없습니다. 본인의 Apple 서명/프로비저닝 환경으로 다시 서명해 설치하거나, Mac Xcode에서 프로젝트를 열고 Apple 계정/Team과 고유 Bundle ID를 설정하여 실제 iPad로 실행하세요. App Store/TestFlight 배포는 별도 유료 개발자 계정과 서명이 필요합니다. 본 저장소는 서명 인증서를 저장하지 않습니다.
 
-빌드 머신은 `macos-15`이며 Xcode, Metal, Accelerate를 사용합니다. CI는 기기 앱 및 시뮬레이터 앱을 컴파일하고 Linux에서 엔진 오류 경로를 확인합니다. 큰 모델 다운로드나 실기기 성능 테스트는 CI에서 실행하지 않습니다.
+빌드 머신은 `macos-15`이며 Xcode, Metal, Accelerate를 사용합니다. CI는 기기 앱 및 시뮬레이터 앱을 컴파일하고 Linux에서 엔진 오류 경로와 SHA-256으로 검증한 260K 소형 모델의 실제 토큰 생성을 확인합니다. 큰 모델 다운로드나 실기기 성능 테스트는 CI에서 실행하지 않습니다.
 
 ## Mac 로컬 빌드
 

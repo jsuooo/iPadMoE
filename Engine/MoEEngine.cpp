@@ -47,14 +47,16 @@ bool moe_load(moe_engine * e, const char * path, int cache_mib, int context_toke
         auto * meta = gguf_init_from_file(path, gp);
         if (!meta) throw std::runtime_error("Invalid or unreadable GGUF");
         auto split = gguf_find_key(meta, "split.count");
-        bool multipart = split >= 0 && gguf_get_val_u16(meta, split) > 1;
+        bool invalid_split = split >= 0 && gguf_get_kv_type(meta, split) != GGUF_TYPE_UINT16;
+        bool multipart = !invalid_split && split >= 0 && gguf_get_val_u16(meta, split) > 1;
         gguf_free(meta);
+        if (invalid_split) throw std::runtime_error("Invalid GGUF split metadata");
         if (multipart) throw std::runtime_error("Merge split GGUF shards on a computer before opening");
         if (cache_mib && !ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU) &&
             !ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_IGPU))
             throw std::runtime_error("Expert cache needs Metal GPU; use CPU diagnostic mode");
         // Keep ALL source weights file-backed. Assign layers to Metal for its expert cache.
-        llama_model_tensor_buft_override overrides[] = {
+        static llama_model_tensor_buft_override overrides[] = {
             {".*", ggml_backend_cpu_buffer_type()}, {nullptr, nullptr}
         };
         auto mp = llama_model_default_params();
