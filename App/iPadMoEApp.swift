@@ -20,6 +20,7 @@ struct iPadMoEApp: App {
 struct ContentView: View {
     @ObservedObject var runner: Runner
     @State private var importing = false
+    @State private var importingFolder = false
     var body: some View {
         NavigationStack {
             Form {
@@ -36,7 +37,8 @@ struct ContentView: View {
                     }
                     Text("설정 변경은 다음 모델 로드부터 적용됩니다.").font(.caption)
                     HStack {
-                        Button("GGUF 선택 / 다시 로드") { importing = true }
+                        Button("단일 GGUF") { importingFolder = false; importing = true }
+                        Button("분할 GGUF 폴더") { importingFolder = true; importing = true }
                         Spacer()
                         Button("메모리 해제", role: .destructive) { runner.unload() }
                     }
@@ -56,14 +58,26 @@ struct ContentView: View {
                         .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                 }
                 Section("모델 준비") {
-                    Text("Qwen4-35B-A3B의 호환 GGUF 양자화 파일이 필요합니다. safetensors와 분할 GGUF는 직접 열 수 없습니다. 외장 SSD는 파일 앱에서 로컬로 내려받은 파일을 선택하세요. 비전 입력은 지원하지 않습니다.")
+                    Text("Qwen4-35B-A3B의 호환 GGUF 양자화 파일이 필요합니다. 분할 GGUF는 모든 조각을 같은 폴더에 넣고 ‘분할 GGUF 폴더’로 여세요. 첫 조각을 자동으로 찾습니다. 여러 모델이 있으면 목록에서 선택하세요. 파일명은 바꾸지 마세요. safetensors는 지원하지 않습니다. 외장 SSD의 파일은 먼저 로컬로 내려받으세요. 비전 입력은 지원하지 않습니다.")
                         .font(.caption)
                 }
             }
             .navigationTitle("iPad MoE")
-            .fileImporter(isPresented: $importing, allowedContentTypes: [.data], allowsMultipleSelection: false) { result in
+            .sheet(isPresented: $runner.choosingModel, onDismiss: { runner.dismissModelPicker() }) {
+                NavigationStack {
+                    List(runner.folderModels) { model in
+                        Button(model.url.lastPathComponent) { runner.load(model) }
+                    }
+                    .navigationTitle("모델 선택")
+                    .toolbar { Button("취소") { runner.dismissModelPicker() } }
+                }
+            }
+            .fileImporter(isPresented: $importing, allowedContentTypes: importingFolder ? [.folder] : [.data], allowsMultipleSelection: false) { result in
                 switch result {
-                case .success(let urls): if let url = urls.first { runner.load(url) }
+                case .success(let urls):
+                    if let url = urls.first {
+                        if importingFolder { runner.chooseFolder(url) } else { runner.load(url) }
+                    }
                 case .failure(let error): runner.status = error.localizedDescription
                 }
             }

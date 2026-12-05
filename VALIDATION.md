@@ -6,6 +6,7 @@
 - CMake Release + `GGML_NATIVE=OFF`로 C++ 엔진과 전체 CPU 추론 백엔드 컴파일 성공.
 - `ctest --test-dir build --output-on-failure`: 1/1 통과 (미로드 상태 생성, 누락 모델, 잘못된 캐시 예산).
 - `engine-test stories260K.gguf`: 실제 토큰 생성 및 문맥 초과 거부 통과. 테스트 모델 SHA-256: `270cba1bd5109f42d03350f60406024560464db173c0e387d91f0426d3bd256d`.
+- 소형 모델을 실제 GGUF 두 조각으로 나눠 단일/분할 모델의 생성 텍스트 일치를 확인했습니다. 첫 조각 이외 선택, 조각 누락, 잘못된 조각 번호, 잘못된 split.count 타입 거부도 통과했습니다.
 - 프로젝트/Actions YAML 파싱, 쉘 스크립트 구문, Git diff 공백 검증 통과.
 
 GitHub Actions 검증:

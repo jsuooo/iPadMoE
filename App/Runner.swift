@@ -5,10 +5,9 @@ import UniformTypeIdentifiers
 final class EngineWorker: @unchecked Sendable {
     let handle = moe_create()!
     let queue = DispatchQueue(label: "iPadMoE.inference", qos: .userInitiated)
-    var scopedURL: URL? // queue confined
+    var source: ModelSource? // queue confined; owns all file/folder access
     deinit {
         moe_destroy(handle)
-        scopedURL?.stopAccessingSecurityScopedResource()
     }
 }
 private final class StreamBuffer {
@@ -28,7 +27,9 @@ private let onPiece: moe_piece_callback = { bytes, count, opaque in
 final class Runner: ObservableObject {
     @Published var busy = false
     @Published var ready = false
-    @Published var status = "단일 GGUF 파일을 선택하세요."
+    @Published var status = "GGUF 파일 또는 분할 모델 폴더를 선택하세요."
+    @Published var folderModels: [ModelSource] = []
+    @Published var choosingModel = false
     @Published var output = ""
     @Published var prompt = "안녕하세요. 간단히 자기소개해 주세요."
     @Published var cacheMiB = 512
@@ -37,23 +38,49 @@ final class Runner: ObservableObject {
     private let worker = EngineWorker()
 
     func load(_ url: URL) {
+        load(ModelSource(url: url, access: ScopedAccess(url)))
+    }
+    func chooseFolder(_ folder: URL) {
         guard !busy else { return }
-        busy = true; ready = false; output = ""; status = "모델과 캐시를 여는 중…"
+        busy = true; status = "폴더에서 GGUF 모델을 찾는 중…"
+        let worker = worker
+        worker.queue.async {
+            do {
+                let models = try ModelSource.inFolder(folder)
+                DispatchQueue.main.async {
+                    self.busy = false
+                    if models.count == 1 { self.load(models[0]) }
+                    else if models.isEmpty {
+                        self.status = "GGUF를 찾지 못했습니다. 모든 조각과 첫 조각(-00001-of-XXXXX.gguf)을 같은 폴더에 넣으세요."
+                    } else {
+                        self.folderModels = models; self.choosingModel = true
+                        self.status = "불러올 모델을 선택하세요."
+                    }
+                }
+            } catch {
+                let message = error.localizedDescription
+                DispatchQueue.main.async { self.busy = false; self.status = message }
+            }
+        }
+    }
+    func dismissModelPicker() {
+        choosingModel = false; folderModels = []
+    }
+    func load(_ source: ModelSource) {
+        guard !busy else { return }
+        dismissModelPicker()
+        busy = true; ready = false; output = ""; status = "모든 조각을 확인하고 모델과 캐시를 여는 중…"
         let cache = cacheMiB, ctx = context, worker = worker
         worker.queue.async {
-            // Keep the previous scope alive until C++ frees its old mmap.
-            let oldURL = worker.scopedURL
-            let scoped = url.startAccessingSecurityScopedResource()
-            let ok = url.withUnsafeFileSystemRepresentation { path in
+            // Retain the old source grant until moe_load frees its previous mmap.
+            let ok = source.url.withUnsafeFileSystemRepresentation { path in
                 moe_load(worker.handle, path, Int32(cache), Int32(ctx))
             }
-            oldURL?.stopAccessingSecurityScopedResource()
-            worker.scopedURL = scoped ? url : nil
-            if !ok { worker.scopedURL?.stopAccessingSecurityScopedResource(); worker.scopedURL = nil }
+            worker.source = ok ? source : nil
             let error = String(cString: moe_error(worker.handle))
             DispatchQueue.main.async {
                 self.busy = false; self.ready = ok
-                self.status = ok ? "\(url.lastPathComponent) · 캐시 \(cache) MiB · 문맥 \(ctx)" : error
+                self.status = ok ? "\(source.url.lastPathComponent) · 캐시 \(cache) MiB · 문맥 \(ctx)" : error
             }
         }
     }
@@ -85,7 +112,7 @@ final class Runner: ObservableObject {
         let worker = worker
         worker.queue.async {
             moe_unload(worker.handle)
-            worker.scopedURL?.stopAccessingSecurityScopedResource(); worker.scopedURL = nil
+            worker.source = nil
             DispatchQueue.main.async { self.busy = false; self.status = "모델을 해제했습니다." }
         }
     }

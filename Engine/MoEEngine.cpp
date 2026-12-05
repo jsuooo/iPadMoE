@@ -8,6 +8,7 @@
 #include <climits>
 #include <cstring>
 #include <mutex>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -42,16 +43,44 @@ bool moe_load(moe_engine * e, const char * path, int cache_mib, int context_toke
     try {
         if (!path || cache_mib < 0 || cache_mib > 2048 || context_tokens < 256 || context_tokens > 4096)
             throw std::runtime_error("Invalid memory/context settings");
-        // Only one-file GGUF is accepted, so Files permissions cover all weights.
+        // Validate every sibling before allocating a model or a GPU cache.
+        // iOS callers must keep a security-scoped URL for the containing folder alive.
         gguf_init_params gp{}; gp.no_alloc = true;
-        auto * meta = gguf_init_from_file(path, gp);
+        using metadata_ptr = std::unique_ptr<gguf_context, decltype(&gguf_free)>;
+        metadata_ptr meta(gguf_init_from_file(path, gp), gguf_free);
         if (!meta) throw std::runtime_error("Invalid or unreadable GGUF");
-        auto split = gguf_find_key(meta, "split.count");
-        bool invalid_split = split >= 0 && gguf_get_kv_type(meta, split) != GGUF_TYPE_UINT16;
-        bool multipart = !invalid_split && split >= 0 && gguf_get_val_u16(meta, split) > 1;
-        gguf_free(meta);
-        if (invalid_split) throw std::runtime_error("Invalid GGUF split metadata");
-        if (multipart) throw std::runtime_error("Merge split GGUF shards on a computer before opening");
+        auto read_u16 = [](const gguf_context * m, const char * key) -> uint16_t {
+            auto id = gguf_find_key(m, key);
+            if (id < 0 || gguf_get_kv_type(m, id) != GGUF_TYPE_UINT16)
+                throw std::runtime_error(std::string("Invalid GGUF split metadata: ") + key);
+            return gguf_get_val_u16(m, id);
+        };
+        auto split = gguf_find_key(meta.get(), "split.count");
+        if (split >= 0) {
+            auto count = read_u16(meta.get(), "split.count");
+            if (count == 0) throw std::runtime_error("Invalid GGUF split count: 0");
+            if (count > 1) {
+                auto index = read_u16(meta.get(), "split.no");
+                if (index != 0)
+                    throw std::runtime_error("Select the model folder or the first shard (-00001-of-XXXXX.gguf)");
+                std::vector<char> prefix(std::strlen(path) + 1);
+                if (!llama_split_prefix(prefix.data(), prefix.size(), path, 0, count))
+                    throw std::runtime_error("Split GGUF must keep its original name: model-00001-of-XXXXX.gguf");
+                for (uint16_t i = 1; i < count; ++i) {
+                    if (aborted(e)) throw std::runtime_error("Model load cancelled");
+                    std::vector<char> sibling(std::strlen(path) + 1);
+                    if (!llama_split_path(sibling.data(), sibling.size(), prefix.data(), i, count))
+                        throw std::runtime_error("Invalid split GGUF path");
+                    metadata_ptr shard(gguf_init_from_file(sibling.data(), gp), gguf_free);
+                    if (!shard)
+                        throw std::runtime_error(std::string("Missing or unreadable shard: ") + sibling.data() +
+                            ". Select the containing folder and download all shards first.");
+                    if (read_u16(shard.get(), "split.count") != count || read_u16(shard.get(), "split.no") != i)
+                        throw std::runtime_error(std::string("Mismatched GGUF shard: ") + sibling.data());
+                }
+            }
+        }
+        meta.reset();
         if (cache_mib && !ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU) &&
             !ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_IGPU))
             throw std::runtime_error("Expert cache needs Metal GPU; use CPU diagnostic mode");
