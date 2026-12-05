@@ -47,6 +47,17 @@ static void split_checks(moe_engine * e, const char * model, const std::string &
         }
         require(gguf_write_to_file(shard.get(), path.string().c_str(), false), "write fixture shard");
     };
+    // llama-gguf-split --merge leaves split.count=0; preserve single-file compatibility.
+    auto merged = dir / "merged.gguf";
+    {
+        std::unique_ptr<gguf_context, decltype(&gguf_free)> m(gguf_init_empty(), gguf_free);
+        gguf_set_kv(m.get(), original);
+        gguf_set_val_u16(m.get(), "split.count", 0);
+        for (int64_t i = 0; i < gguf_get_n_tensors(original); ++i)
+            gguf_add_tensor(m.get(), ggml_get_tensor(tensors, gguf_get_tensor_name(original, i)));
+        require(gguf_write_to_file(m.get(), merged.string().c_str(), false), "write merged fixture");
+    }
+    require(generate(e, merged.string()) == expected, "merged GGUF with count=0 must still work");
     write_shard(0, first); write_shard(1, second);
     require(generate(e, first.string()) == expected, "split and single GGUF output must match");
     require(!moe_load(e, second.string().c_str(), 0, 512), "must reject non-first shard");

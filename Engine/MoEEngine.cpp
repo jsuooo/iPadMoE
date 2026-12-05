@@ -58,7 +58,7 @@ bool moe_load(moe_engine * e, const char * path, int cache_mib, int context_toke
         auto split = gguf_find_key(meta.get(), "split.count");
         if (split >= 0) {
             auto count = read_u16(meta.get(), "split.count");
-            if (count == 0) throw std::runtime_error("Invalid GGUF split count: 0");
+            // The standard merge tool leaves split.count = 0 on a single-file GGUF.
             if (count > 1) {
                 auto index = read_u16(meta.get(), "split.no");
                 if (index != 0)
