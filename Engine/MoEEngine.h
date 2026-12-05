@@ -22,6 +22,8 @@ int moe_context_rollovers(moe_engine *);
 bool moe_generate(moe_engine *, const char * user, int max_tokens, moe_piece_callback, void *);
 // Thread-safe; all other calls must be serialized per engine.
 void moe_cancel(moe_engine *);
+// Configured backend of the loaded context; not a live utilization measurement.
+const char * moe_execution_backend(moe_engine *);
 const char * moe_error(moe_engine *);
 #ifdef __cplusplus
 }

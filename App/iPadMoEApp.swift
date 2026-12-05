@@ -9,10 +9,15 @@ struct iPadMoEApp: App {
         WindowGroup {
             ContentView(runner: runner)
                 .onChange(of: phase) { newPhase in
-                    if newPhase != .active { runner.stop() }
+                    // Selection menus, system overlays and other temporary inactive states
+                    // must not cancel a running generation.
+                    if newPhase == .background { runner.stop(reason: .background) }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
-                    runner.stop()
+                    runner.stop(reason: .memoryPressure)
+                }
+                .onChange(of: runner.busy) { busy in
+                    UIApplication.shared.isIdleTimerDisabled = busy
                 }
         }
     }
@@ -26,6 +31,9 @@ struct ContentView: View {
             Form {
                 Section("8GB iPad · 실험적 로컬 실행") {
                     Text("비전문가/원본 가중치: SSD 파일 매핑\n선택된 전문가: Metal 통합 RAM 캐시")
+                    Text("불러온 연산 장치: \(runner.executionBackend)").font(.caption)
+                    Text("Neural Engine(NPU)은 현재 GGUF 엔진에서 지원하지 않습니다.")
+                        .font(.caption).foregroundStyle(.secondary)
                     Text("전체 전문가를 RAM에 올리지는 않습니다. 파일 매핑도 사용 중에는 RAM을 쓰며, iPadOS가 메모리 부족으로 앱을 종료할 수 있습니다.")
                         .font(.caption).foregroundStyle(.secondary)
                     Picker("전문가 캐시", selection: $runner.cacheMiB) {
@@ -53,9 +61,16 @@ struct ContentView: View {
                         Stepper("출력 최대 \(runner.maxTokens) 토큰", value: $runner.maxTokens, in: 64...Int(Int32.max) - 64, step: 64).disabled(runner.busy)
                     }
                     HStack {
-                        Button("실행") { runner.generate() }.disabled(!runner.ready || runner.busy)
+                        Button("실행") { runner.generate() }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(!runner.ready || runner.busy)
                         Spacer()
-                        if runner.busy { ProgressView(); Button("중지") { runner.stop() } }
+                        if runner.busy {
+                            ProgressView()
+                            Button("중지") { runner.stop() }
+                                .buttonStyle(.bordered).tint(.red)
+                                .accessibilityIdentifier("stopGeneration")
+                        }
                     }
                 }
                 Section("상태") { Text(runner.status).font(.caption).textSelection(.enabled) }
@@ -67,6 +82,8 @@ struct ContentView: View {
                         .font(.caption)
                 }
             }
+            // Explicit styles keep Form from routing an entire row's taps to buttons.
+            .buttonStyle(.borderless)
             .navigationTitle("iPad MoE")
             .sheet(isPresented: $runner.choosingModel, onDismiss: { runner.dismissModelPicker() }) {
                 NavigationStack {

@@ -28,10 +28,18 @@ private let onPiece: moe_piece_callback = { bytes, count, opaque in
     return true
 }
 
+enum GenerationInterruption: String {
+    case user = "사용자가 중지함"
+    case background = "앱이 백그라운드로 이동해 중지됨"
+    case memoryPressure = "iPadOS 메모리 부족 경고로 중지됨"
+}
+
 @MainActor
 final class Runner: ObservableObject {
     @Published var busy = false
     @Published var ready = false
+    @Published var executionBackend = "모델 없음"
+    private var interruption: GenerationInterruption?
     @Published var status = "GGUF 파일 또는 분할 모델 폴더를 선택하세요."
     @Published var folderModels: [ModelSource] = []
     @Published var choosingModel = false
@@ -75,6 +83,7 @@ final class Runner: ObservableObject {
     func load(_ source: ModelSource) {
         guard !busy else { return }
         dismissModelPicker()
+        interruption = nil
         busy = true; ready = false; output = ""; status = "모든 조각을 확인하고 모델과 캐시를 여는 중…"
         let cache = cacheMiB, ctx = context, worker = worker
         worker.queue.async {
@@ -84,14 +93,17 @@ final class Runner: ObservableObject {
             }
             worker.source = ok ? source : nil
             let error = String(cString: moe_error(worker.handle))
+            let backend = String(cString: moe_execution_backend(worker.handle))
             DispatchQueue.main.async {
+                self.executionBackend = backend
                 self.busy = false; self.ready = ok
-                self.status = ok ? "\(source.url.lastPathComponent) · 캐시 \(cache) MiB · 문맥 \(ctx)" : error
+                self.status = ok ? "\(source.url.lastPathComponent) · 캐시 \(cache) MiB · 문맥 \(ctx)" : (self.interruption?.rawValue ?? error)
             }
         }
     }
     func generate() {
         guard ready && !busy && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        interruption = nil
         busy = true; output = ""; status = "생성 중… (각 요청은 독립된 대화입니다)"
         let text = prompt, limit = unlimitedOutput ? 0 : maxTokens, worker = worker
         worker.queue.async {
@@ -117,11 +129,19 @@ final class Runner: ObservableObject {
             let resultStatus = String(format: "%@ · %.1f초 · 문맥 재계산 %d회", reason, seconds, rollovers)
             DispatchQueue.main.async {
                 self.output = finalText; self.busy = false
-                self.status = ok ? resultStatus : error
+                if !ok { self.status = error }
+                else if let interruption = self.interruption {
+                    self.status = String(format: "%@ · %.1f초", interruption.rawValue, seconds)
+                } else { self.status = resultStatus }
             }
         }
     }
-    func stop() { moe_cancel(worker.handle) }
+    func stop(reason: GenerationInterruption = .user) {
+        guard busy else { return }
+        // Keep the first actual interruption, rather than replacing it with later events.
+        if interruption == nil { interruption = reason }
+        moe_cancel(worker.handle)
+    }
     func unload() {
         guard !busy else { stop(); return }
         busy = true; ready = false
@@ -129,7 +149,10 @@ final class Runner: ObservableObject {
         worker.queue.async {
             moe_unload(worker.handle)
             worker.source = nil
-            DispatchQueue.main.async { self.busy = false; self.status = "모델을 해제했습니다." }
+            DispatchQueue.main.async {
+                self.busy = false; self.executionBackend = "모델 없음"
+                self.status = "모델을 해제했습니다."
+            }
         }
     }
 }

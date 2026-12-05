@@ -19,12 +19,14 @@ struct moe_engine {
     llama_context * ctx = nullptr;
     std::atomic<bool> cancel{false};
     std::string error;
+    std::string execution_backend = "No model loaded";
     moe_stop_reason stop_reason = MOE_STOP_NONE;
     int rollovers = 0;
     void unload() {
         if (ctx) llama_free(ctx);
         if (model) llama_model_free(model);
         ctx = nullptr; model = nullptr;
+        execution_backend = "No model loaded";
     }
     ~moe_engine() { unload(); }
 };
@@ -39,6 +41,7 @@ moe_engine * moe_create() {
 void moe_destroy(moe_engine * e) { delete e; }
 void moe_unload(moe_engine * e) { e->unload(); }
 void moe_cancel(moe_engine * e) { e->cancel.store(true); }
+const char * moe_execution_backend(moe_engine * e) { return e->execution_backend.c_str(); }
 const char * moe_error(moe_engine * e) { return e->error.c_str(); }
 moe_stop_reason moe_last_stop_reason(moe_engine * e) { return e->stop_reason; }
 int moe_context_rollovers(moe_engine * e) { return e->rollovers; }
@@ -85,8 +88,9 @@ bool moe_load(moe_engine * e, const char * path, int cache_mib, int context_toke
             }
         }
         meta.reset();
-        if (cache_mib && !ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU) &&
-            !ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_IGPU))
+        auto * gpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU);
+        if (!gpu) gpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_IGPU);
+        if (cache_mib && !gpu)
             throw std::runtime_error("Expert cache needs Metal GPU; use CPU diagnostic mode");
         // Keep ALL source weights file-backed. Assign layers to Metal for its expert cache.
         static llama_model_tensor_buft_override overrides[] = {
@@ -112,6 +116,7 @@ bool moe_load(moe_engine * e, const char * path, int cache_mib, int context_toke
         cp.abort_callback = aborted; cp.abort_callback_data = e;
         e->ctx = llama_init_from_model(e->model, cp);
         if (!e->ctx) throw std::runtime_error("Context/cache allocation failed; reduce cache or context");
+        e->execution_backend = cache_mib ? std::string(ggml_backend_dev_name(gpu)) + " + CPU" : "CPU";
         return true;
     } catch (const std::exception & x) { e->error = x.what(); e->unload(); return false; }
 }
