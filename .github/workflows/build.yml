@@ -25,6 +25,8 @@ jobs:
           key: llama-ios-a105b192-no-prefetch-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-ios.sh') }}
       - name: Build device application and unsigned IPA
         run: ./scripts/build-ios.sh
+      - name: Verify inference framework is embedded
+        run: test -f build/DerivedData/Build/Products/Release-iphoneos/iPadMoE.app/Frameworks/llama.framework/llama
       - name: Compile simulator application
         run: >-
           xcodebuild -project iPadMoE.xcodeproj -scheme iPadMoE

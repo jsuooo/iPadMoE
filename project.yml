@@ -19,7 +19,7 @@ targets:
       - Engine
     dependencies:
       - framework: vendor/llama.cpp/build-apple/llama.xcframework
-        embed: false
+        embed: true
       - sdk: Accelerate.framework
       - sdk: Metal.framework
       - sdk: MetalKit.framework
