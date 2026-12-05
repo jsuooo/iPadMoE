@@ -1,0 +1,8 @@
+vendor/
+build/
+*.xcodeproj/
+*.xcworkspace/
+*.gguf
+*.safetensors
+*.ipa
+.DS_Store

@@ -1,0 +1,47 @@
+name: Build iPad app
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install project generator
+        run: brew install xcodegen
+      - name: Fetch pinned inference backend
+        run: ./scripts/bootstrap.sh
+      - uses: actions/cache@v4
+        with:
+          path: vendor/llama.cpp/build-apple/llama.xcframework
+          key: llama-ios-a105b192-no-prefetch-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-ios.sh') }}
+      - name: Build device application and unsigned IPA
+        run: ./scripts/build-ios.sh
+      - name: Compile simulator application
+        run: >-
+          xcodebuild -project iPadMoE.xcodeproj -scheme iPadMoE
+          -configuration Debug -destination 'generic/platform=iOS Simulator'
+          -derivedDataPath build/Simulator CODE_SIGNING_ALLOWED=NO build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: iPadMoE-unsigned
+          path: build/iPadMoE-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7
+  engine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./scripts/bootstrap.sh
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF
+      - run: cmake --build build --target engine-test -j 4
+      - run: ctest --test-dir build --output-on-failure
