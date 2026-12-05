@@ -45,7 +45,13 @@ struct ContentView: View {
                 }.disabled(runner.busy)
                 Section("프롬프트") {
                     TextEditor(text: $runner.prompt).frame(minHeight: 100).disabled(runner.busy)
-                    Stepper("출력 최대 \(runner.maxTokens) 토큰", value: $runner.maxTokens, in: 64...512, step: 64).disabled(runner.busy)
+                    Toggle("출력 토큰 제한 없음", isOn: $runner.unlimitedOutput).disabled(runner.busy)
+                    if runner.unlimitedOutput {
+                        Text("종료 토큰 또는 중지 요청까지 생성합니다. 문맥이 차면 원래 프롬프트와 최근 출력으로 재계산하므로 오래된 출력의 내용은 잊을 수 있습니다. 긴 출력은 메모리 사용량을 늘립니다.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Stepper("출력 최대 \(runner.maxTokens) 토큰", value: $runner.maxTokens, in: 64...Int(Int32.max) - 64, step: 64).disabled(runner.busy)
+                    }
                     HStack {
                         Button("실행") { runner.generate() }.disabled(!runner.ready || runner.busy)
                         Spacer()
@@ -54,8 +60,7 @@ struct ContentView: View {
                 }
                 Section("상태") { Text(runner.status).font(.caption).textSelection(.enabled) }
                 Section("응답 · 대화 기록은 다음 요청에 전달되지 않음") {
-                    Text(runner.output.isEmpty ? "생성된 텍스트가 여기에 표시됩니다." : runner.output)
-                        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                    ResponseView(output: runner.output)
                 }
                 Section("모델 준비") {
                     Text("Qwen4-35B-A3B의 호환 GGUF 양자화 파일이 필요합니다. 분할 GGUF는 모든 조각을 같은 폴더에 넣고 ‘분할 GGUF 폴더’로 여세요. 첫 조각을 자동으로 찾습니다. 여러 모델이 있으면 목록에서 선택하세요. 파일명은 바꾸지 마세요. safetensors는 지원하지 않습니다. 외장 SSD의 파일은 먼저 로컬로 내려받으세요. 비전 입력은 지원하지 않습니다.")

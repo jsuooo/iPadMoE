@@ -1,0 +1,17 @@
+import Foundation
+
+let blocks = ResponseContent.blocks(from: "설명\n```swift\n  print(\"안녕\")\n```\n끝\n~~~python\nx = 1\n~~~")
+precondition(blocks.count == 4)
+precondition(blocks[0].language == nil && blocks[0].text == "설명\n")
+precondition(blocks[1].language == "swift" && blocks[1].text == "  print(\"안녕\")\n")
+precondition(blocks[2].text == "끝\n")
+precondition(blocks[3].language == "python" && blocks[3].text == "x = 1\n")
+let open = ResponseContent.blocks(from: "```js\n  unfinished()")
+precondition(open.count == 1 && open[0].text == "  unfinished()", "Streaming code must be copyable before the closing fence")
+let nested = ResponseContent.blocks(from: "````markdown\n```inner\ncode\n```\n````")
+precondition(nested.count == 1 && nested[0].text == "```inner\ncode\n```\n")
+let windows = ResponseContent.blocks(from: "```c\r\n\treturn 0;\r\n```\r\n")
+precondition(windows.first?.text == "\treturn 0;\r\n", "Copy must preserve CRLF and indentation")
+let plain = ResponseContent.blocks(from: "Inline `code` and plain text")
+precondition(plain.count == 1 && plain[0].language == nil)
+print("Code extraction, separate blocks, streaming fences, CRLF and indentation checks passed")

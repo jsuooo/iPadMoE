@@ -19,6 +19,8 @@ struct moe_engine {
     llama_context * ctx = nullptr;
     std::atomic<bool> cancel{false};
     std::string error;
+    moe_stop_reason stop_reason = MOE_STOP_NONE;
+    int rollovers = 0;
     void unload() {
         if (ctx) llama_free(ctx);
         if (model) llama_model_free(model);
@@ -38,6 +40,8 @@ void moe_destroy(moe_engine * e) { delete e; }
 void moe_unload(moe_engine * e) { e->unload(); }
 void moe_cancel(moe_engine * e) { e->cancel.store(true); }
 const char * moe_error(moe_engine * e) { return e->error.c_str(); }
+moe_stop_reason moe_last_stop_reason(moe_engine * e) { return e->stop_reason; }
+int moe_context_rollovers(moe_engine * e) { return e->rollovers; }
 bool moe_load(moe_engine * e, const char * path, int cache_mib, int context_tokens) {
     e->error.clear(); e->cancel.store(false); e->unload();
     try {
@@ -113,10 +117,10 @@ bool moe_load(moe_engine * e, const char * path, int cache_mib, int context_toke
 }
 bool moe_generate(moe_engine * e, const char * user, int max_tokens, moe_piece_callback cb, void * opaque) {
     e->error.clear(); e->cancel.store(false);
+    e->stop_reason = MOE_STOP_NONE; e->rollovers = 0;
     try {
-        if (!e->ctx || !user || !cb || max_tokens < 1 || max_tokens > 2048)
+        if (!e->ctx || !user || !cb || max_tokens < 0)
             throw std::runtime_error("Load a model and supply a valid prompt/token limit");
-        // Independent turns avoid stale hybrid/recurrent state and unbounded KV growth.
         llama_memory_clear(llama_get_memory(e->ctx), true);
         auto * vocab = llama_model_get_vocab(e->model);
         llama_chat_message msg{"user", user};
@@ -128,21 +132,31 @@ bool moe_generate(moe_engine * e, const char * user, int max_tokens, moe_piece_c
         llama_chat_apply_template(tmpl, &msg, 1, true, formatted.data(), int(formatted.size()));
         int nt = llama_tokenize(vocab, formatted.data(), n, nullptr, 0, true, true);
         if (nt >= 0 || nt == INT_MIN) throw std::runtime_error("Tokenization failed");
-        std::vector<llama_token> tokens(-nt);
-        nt = llama_tokenize(vocab, formatted.data(), n, tokens.data(), int(tokens.size()), true, true);
-        if (nt < 1 || nt + max_tokens > int(llama_n_ctx(e->ctx)))
-            throw std::runtime_error("Prompt plus output exceeds context; shorten prompt/output");
-        for (int i = 0; i < nt; i += 32) {
-            if (aborted(e)) return true;
-            auto batch = llama_batch_get_one(tokens.data() + i, std::min(32, nt - i));
-            int code = llama_decode(e->ctx, batch);
-            if (code) { if (aborted(e)) return true; throw std::runtime_error("Prompt decode failed"); }
-        }
+        std::vector<llama_token> prompt(-nt);
+        nt = llama_tokenize(vocab, formatted.data(), n, prompt.data(), int(prompt.size()), true, true);
+        const size_t capacity = llama_n_ctx(e->ctx);
+        if (nt < 1 || size_t(nt) >= capacity)
+            throw std::runtime_error("Prompt exceeds context; shorten prompt or increase context");
+        prompt.resize(nt);
+        auto decode = [&](std::vector<llama_token> & input) {
+            for (size_t i = 0; i < input.size(); i += 32) {
+                if (aborted(e)) { e->stop_reason = MOE_STOP_CANCELLED; return false; }
+                auto batch = llama_batch_get_one(input.data() + i, int32_t(std::min(size_t(32), input.size() - i)));
+                if (llama_decode(e->ctx, batch)) {
+                    if (aborted(e)) { e->stop_reason = MOE_STOP_CANCELLED; return false; }
+                    throw std::runtime_error("Token decode failed");
+                }
+            }
+            return true;
+        };
+        if (!decode(prompt)) return true;
+        auto history = prompt;
         auto * sampler = llama_sampler_init_greedy();
         struct Cleanup { llama_sampler * s; ~Cleanup(){ llama_sampler_free(s); } } cleanup{sampler};
-        for (int i = 0; i < max_tokens && !aborted(e); ++i) {
+        uint64_t emitted = 0;
+        while (!aborted(e) && (max_tokens == 0 || emitted < uint64_t(max_tokens))) {
             auto token = llama_sampler_sample(sampler, e->ctx, -1);
-            if (llama_vocab_is_eog(vocab, token)) break;
+            if (llama_vocab_is_eog(vocab, token)) { e->stop_reason = MOE_STOP_EOS; return true; }
             char local[512];
             int len = llama_token_to_piece(vocab, token, local, sizeof(local), 0, false);
             std::vector<char> large;
@@ -152,16 +166,30 @@ bool moe_generate(moe_engine * e, const char * user, int max_tokens, moe_piece_c
                 len = llama_token_to_piece(vocab, token, large.data(), int(large.size()), 0, false);
             }
             if (len < 0) throw std::runtime_error("Token decode failed");
-            if (!cb(ptr, size_t(len), opaque)) break;
-            if (i + 1 < max_tokens) {
-                auto batch = llama_batch_get_one(&token, 1);
-                if (llama_decode(e->ctx, batch)) {
-                    if (aborted(e)) return true;
-                    throw std::runtime_error("Generation decode failed");
-                }
+            ++emitted;
+            if (!cb(ptr, size_t(len), opaque)) { e->stop_reason = MOE_STOP_CALLBACK; return true; }
+            if (aborted(e)) { e->stop_reason = MOE_STOP_CANCELLED; return true; }
+            if (max_tokens > 0 && emitted == uint64_t(max_tokens)) break;
+            history.push_back(token);
+            if (history.size() > capacity) {
+                // Hybrid/recurrent Qwen models cannot reliably shift KV positions. Replay
+                // the original prompt plus recent output into a fresh, bounded context.
+                size_t keep = std::max(size_t(1), (capacity - prompt.size()) / 2);
+                auto window = prompt;
+                window.insert(window.end(), history.end() - keep, history.end());
+                history.swap(window);
+                llama_memory_clear(llama_get_memory(e->ctx), true);
+                ++e->rollovers;
+                if (!decode(history)) return true;
+            } else {
+                std::vector<llama_token> next{token};
+                if (!decode(next)) return true;
             }
         }
+        e->stop_reason = aborted(e) ? MOE_STOP_CANCELLED : MOE_STOP_LIMIT;
         return true;
-    } catch (const std::exception & x) { e->error = x.what(); return false; }
+    } catch (const std::exception & x) {
+        e->error = x.what(); e->stop_reason = MOE_STOP_ERROR; return false;
+    }
 }
 }

@@ -12,6 +12,7 @@ final class EngineWorker: @unchecked Sendable {
 }
 private final class StreamBuffer {
     var data = Data()
+    var lastUpdate = Date.distantPast
     let update: (String) -> Void
     init(_ update: @escaping (String) -> Void) { self.update = update }
 }
@@ -19,7 +20,11 @@ private let onPiece: moe_piece_callback = { bytes, count, opaque in
     guard let bytes, let opaque else { return false }
     let buffer = Unmanaged<StreamBuffer>.fromOpaque(opaque).takeUnretainedValue()
     buffer.data.append(Data(bytes: bytes, count: count))
-    if let text = String(data: buffer.data, encoding: .utf8) { buffer.update(text) }
+    let now = Date()
+    if now.timeIntervalSince(buffer.lastUpdate) >= 0.1,
+       let text = String(data: buffer.data, encoding: .utf8) {
+        buffer.lastUpdate = now; buffer.update(text)
+    }
     return true
 }
 
@@ -35,6 +40,7 @@ final class Runner: ObservableObject {
     @Published var cacheMiB = 512
     @Published var context = 1024
     @Published var maxTokens = 256
+    @Published var unlimitedOutput = true
     private let worker = EngineWorker()
 
     func load(_ url: URL) {
@@ -87,7 +93,7 @@ final class Runner: ObservableObject {
     func generate() {
         guard ready && !busy && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         busy = true; output = ""; status = "생성 중… (각 요청은 독립된 대화입니다)"
-        let text = prompt, limit = maxTokens, worker = worker
+        let text = prompt, limit = unlimitedOutput ? 0 : maxTokens, worker = worker
         worker.queue.async {
             let start = Date()
             let buffer = StreamBuffer { text in
@@ -99,9 +105,19 @@ final class Runner: ObservableObject {
             let error = String(cString: moe_error(worker.handle))
             let finalText = String(decoding: buffer.data, as: UTF8.self)
             let seconds = Date().timeIntervalSince(start)
+            let reason: String
+            switch moe_last_stop_reason(worker.handle) {
+            case MOE_STOP_EOS: reason = "모델 응답 종료"
+            case MOE_STOP_LIMIT: reason = "지정 토큰 수 도달"
+            case MOE_STOP_CANCELLED: reason = "중지됨"
+            case MOE_STOP_CALLBACK: reason = "중지됨"
+            default: reason = "종료"
+            }
+            let rollovers = moe_context_rollovers(worker.handle)
+            let resultStatus = String(format: "%@ · %.1f초 · 문맥 재계산 %d회", reason, seconds, rollovers)
             DispatchQueue.main.async {
                 self.output = finalText; self.busy = false
-                self.status = ok ? String(format: "종료 · %.1f초 · 중지/최대 길이/EOS 포함", seconds) : error
+                self.status = ok ? resultStatus : error
             }
         }
     }

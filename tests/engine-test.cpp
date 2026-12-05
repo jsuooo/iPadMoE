@@ -20,6 +20,42 @@ static std::string generate(moe_engine * e, const std::string & path) {
     require(ok, moe_error(e)); require(!text.empty(), "must emit real tokens");
     return text;
 }
+struct StopState { moe_engine * engine; int calls = 0; int after; bool cancel = false; };
+static bool stop_piece(const char *, size_t, void * pointer) {
+    auto & s = *static_cast<StopState *>(pointer);
+    ++s.calls;
+    if (s.calls == s.after && s.cancel) moe_cancel(s.engine);
+    return s.cancel || s.calls < s.after;
+}
+static void unlimited_checks(moe_engine * e, const char * path) {
+    bool ok = moe_load(e, path, 0, 256);
+    require(ok, moe_error(e));
+    StopState callback{e, 0, 4};
+    ok = moe_generate(e, "Say hello.", 0, stop_piece, &callback);
+    require(ok && callback.calls == 4 && moe_last_stop_reason(e) == MOE_STOP_CALLBACK,
+            "unlimited generation must honor callback stop");
+    StopState cancel{e, 0, 4, true};
+    ok = moe_generate(e, "Say hello.", 0, stop_piece, &cancel);
+    require(ok && cancel.calls == 4 && moe_last_stop_reason(e) == MOE_STOP_CANCELLED,
+            "unlimited generation must honor cancellation");
+    std::string one;
+    ok = moe_generate(e, "Say hello.", 1, piece, &one);
+    require(ok && !one.empty() && moe_last_stop_reason(e) == MOE_STOP_LIMIT, "finite output limit must still work");
+    require(!moe_generate(e, "Say hello.", -1, piece, &one), "negative output caps must be rejected");
+    // Leave little room after the prompt so this real tiny model reaches a rollover
+    // before EOS. The callback bounds test runtime independently of the output cap.
+    std::string prompt;
+    for (int i = 0; i < 70; ++i) prompt += "Once ";
+    prompt += "upon a time, there was a little girl who";
+    StopState long_run{e, 0, 600};
+    ok = moe_generate(e, prompt.c_str(), 0, stop_piece, &long_run);
+    require(ok, moe_error(e));
+    std::cout << "Long output pieces=" << long_run.calls << " rollovers=" << moe_context_rollovers(e) << '\n';
+    require(moe_context_rollovers(e) > 0, "long generation must replay a bounded rolling context");
+    require(moe_last_stop_reason(e) == MOE_STOP_EOS || moe_last_stop_reason(e) == MOE_STOP_CALLBACK,
+            "long generation must stop on EOS or callback, not context capacity");
+    std::cout << "Unlimited generation, cancellation, token cap, and context replay passed\n";
+}
 static void split_checks(moe_engine * e, const char * model, const std::string & expected) {
     namespace fs = std::filesystem;
     auto dir = fs::temp_directory_path() / ("ipadmoe-split-" + std::to_string(
@@ -86,6 +122,7 @@ int main(int argc, char ** argv) {
         require(!moe_generate(e, std::string(10000, 'x').c_str(), 512, piece, &output), "must reject context overflow");
         std::cout << "Generated: " << output << '\n';
         split_checks(e, argv[1], output);
+        unlimited_checks(e, argv[1]);
     }
     std::cout << "Engine checks passed\n";
 }

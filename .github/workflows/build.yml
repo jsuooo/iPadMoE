@@ -23,11 +23,13 @@ jobs:
         with:
           path: vendor/llama.cpp/build-apple/llama.xcframework
           key: llama-ios-a105b192-no-prefetch-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-ios.sh') }}
-      - name: Test folder model discovery
+      - name: Test model discovery and code extraction
         run: |
           mkdir -p build
           swiftc App/ModelSource.swift tests/ModelSourceTests/main.swift -o build/model-source-tests
           ./build/model-source-tests
+          swiftc App/ResponseContent.swift tests/ResponseContentTests/main.swift -o build/response-content-tests
+          ./build/response-content-tests
       - name: Build device application and unsigned IPA
         run: ./scripts/build-ios.sh
       - name: Verify inference framework is embedded
@@ -52,7 +54,7 @@ jobs:
       - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF
       - run: cmake --build build --target engine-test -j 4
       - run: ctest --test-dir build --output-on-failure
-      - name: Single and split GGUF generation tests
+      - name: Split GGUF and unlimited generation tests
         run: |
           curl --fail --location --retry 2 https://huggingface.co/ggml-org/models/resolve/main/tinyllamas/stories260K.gguf -o build/stories260K.gguf
           echo '270cba1bd5109f42d03350f60406024560464db173c0e387d91f0426d3bd256d  build/stories260K.gguf' | sha256sum --check
